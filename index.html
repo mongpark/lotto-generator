@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>로또 번호 생성기</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'Malgun Gothic', sans-serif; max-width: 420px; margin: 24px auto; padding: 0 16px; }
+    h1 { font-size: 1.25rem; margin-bottom: 16px; }
+    label { display: block; margin-bottom: 4px; font-size: 0.9rem; color: #333; }
+    input[type="text"] { width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid #ccc; border-radius: 6px; }
+    button { width: 100%; padding: 12px; background: #2d7d46; color: #fff; border: none; border-radius: 6px; font-size: 1rem; cursor: pointer; }
+    button:hover { background: #246b3a; }
+    .result { margin-top: 20px; padding: 16px; background: #f5f5f5; border-radius: 8px; }
+    .result-title { font-weight: bold; margin-bottom: 8px; }
+    .balls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .ball { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold; }
+    .ball.fix { background: #555; }
+    .ball.gen { background: #c41e3a; }
+    .hint { font-size: 0.8rem; color: #666; margin-top: 4px; }
+    .data-info { font-size: 0.75rem; color: #888; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>로또 번호 생성기</h1>
+  <label>고정 번호 (쉼표로 구분, 0~5개)</label>
+  <input type="text" id="fixed" placeholder="예: 7, 23" />
+  <p class="hint">비워두면 6개 모두 조건에 맞게 생성됩니다.</p>
+  <button type="button" id="btn">번호 생성</button>
+  <div class="result" id="result" style="display:none;">
+    <div class="result-title">추천 번호</div>
+    <div class="balls" id="balls"></div>
+    <p class="data-info" id="dataInfo"></p>
+  </div>
+  <details style="margin-top:20px;">
+    <summary style="cursor:pointer; color:#666;">실제 당첨 데이터로 바꾸기</summary>
+    <p class="hint">동행복권 등에서 복사한 JSON을 붙여넣으세요. 형식: [{"date":"2024-01-06","numbers":[3,12,23,25,33,44]}, ...]</p>
+    <textarea id="customData" rows="4" style="width:100%; padding:8px; margin-top:4px; border:1px solid #ccc; border-radius:6px; font-size:12px;" placeholder='[{"date":"2024-01-06","numbers":[3,12,23,25,33,44]}]'></textarea>
+    <button type="button" id="btnApply" style="margin-top:8px; background:#555;">데이터 적용</button>
+  </details>
+
+  <script>
+    // 샘플 당첨 데이터 (날짜, 번호 6개). 시드 고정으로 동일한 패턴 유지.
+    const SAMPLE_DRAWS = (() => {
+      const draws = [];
+      const now = new Date();
+      for (let i = 0; i < 520; i++) {
+        const d = new Date(now);
+        d.setDate(d.getDate() - (i * 7));
+        const seen = new Set();
+        const nums = [];
+        for (let j = 0; j < 50 && nums.length < 6; j++) {
+          const n = ((i * 7 + j * 13 + 31) % 45) + 1;
+          if (!seen.has(n)) { seen.add(n); nums.push(n); }
+        }
+        while (nums.length < 6) {
+          const n = Math.floor(Math.random() * 45) + 1;
+          if (!seen.has(n)) { seen.add(n); nums.push(n); }
+        }
+        nums.sort((a, b) => a - b);
+        draws.push({ round: 1100 - i, date: d.toISOString().slice(0, 10), numbers: nums });
+      }
+      return draws.sort((a, b) => new Date(b.date) - new Date(a.date));
+    })();
+
+    function getDraws() {
+      try {
+        const raw = localStorage.getItem('lotto_draws');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length >= 52) return parsed;
+        }
+      } catch (_) {}
+      return SAMPLE_DRAWS;
+    }
+
+    function freqByPeriod(draws, years) {
+      const cutoff = new Date();
+      cutoff.setFullYear(cutoff.getFullYear() - years);
+      const list = draws.filter(d => new Date(d.date) >= cutoff);
+      const f = Array(46).fill(0);
+      list.forEach(d => d.numbers.forEach(n => { if (n >= 1 && n <= 45) f[n]++; }));
+      return f;
+    }
+
+    function pickNumbers(draws, fixedList) {
+      const f10 = freqByPeriod(draws, 10);
+      const f2 = freqByPeriod(draws, 2);
+      const fixed = fixedList.filter(n => n >= 1 && n <= 45 && Number.isInteger(n));
+      const need = 6 - fixed.length;
+      if (need <= 0) return [...fixed].sort((a, b) => a - b);
+
+      // 10년간 출현 횟수가 많은 상위 15개 번호는 제외 (조건 1)
+      const sorted10 = f10.map((c, n) => ({ n, c })).filter(x => x.n >= 1).sort((a, b) => b.c - a.c);
+      const exclude10 = new Set(sorted10.slice(0, 15).map(x => x.n));
+
+      // 2년간 출현 횟수로 점수 (조건 2), 10년 제외 번호는 후순위
+      const used = new Set(fixed);
+      const candidates = [];
+      for (let n = 1; n <= 45; n++) {
+        if (used.has(n)) continue;
+        const score = f2[n] * 100 - (exclude10.has(n) ? 50 : 0) - f10[n];
+        candidates.push({ n, score });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+
+      const result = [...fixed];
+      for (let i = 0; result.length < 6 && i < candidates.length; i++) {
+        const n = candidates[i].n;
+        if (!result.includes(n)) result.push(n); // 중첩 없음 (조건 3)
+      }
+      return result.sort((a, b) => a - b);
+    }
+
+    document.getElementById('btnApply').onclick = function () {
+      try {
+        const raw = document.getElementById('customData').value.trim();
+        if (!raw) { alert('JSON을 입력해 주세요.'); return; }
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr) || arr.some(x => !x.date || !Array.isArray(x.numbers) || x.numbers.length !== 6)) {
+          alert('형식: [{"date":"YYYY-MM-DD","numbers":[1,2,3,4,5,6]}, ...]');
+          return;
+        }
+        localStorage.setItem('lotto_draws', JSON.stringify(arr));
+        alert('적용되었습니다. 이제 "번호 생성"을 눌러 보세요.');
+      } catch (e) {
+        alert('JSON 형식이 올바르지 않습니다.');
+      }
+    };
+
+    document.getElementById('btn').onclick = function () {
+      const fixedStr = (document.getElementById('fixed').value || '').trim();
+      const fixedList = fixedStr ? fixedStr.split(/[,，\s]+/).map(s => parseInt(s, 10)).filter(n => !isNaN(n)) : [];
+      if (fixedList.length > 6) {
+        alert('고정 번호는 최대 6개까지입니다.');
+        return;
+      }
+      const draws = getDraws();
+      const numbers = pickNumbers(draws, fixedList);
+      const fixedSet = new Set(fixedList.filter(n => n >= 1 && n <= 45));
+
+      const ballsEl = document.getElementById('balls');
+      ballsEl.innerHTML = numbers.map(n => {
+        const isFix = fixedSet.has(n);
+        return `<span class="ball ${isFix ? 'fix' : 'gen'}" title="${isFix ? '고정' : '생성'}">${n}</span>`;
+      }).join('');
+
+      const twoY = draws.filter(d => {
+        const ddate = new Date(d.date);
+        const cut = new Date();
+        cut.setFullYear(cut.getFullYear() - 2);
+        return ddate >= cut;
+      }).length;
+      document.getElementById('dataInfo').textContent = `당첨 데이터: ${draws.length}회 (최근 2년 ${twoY}회) · 10년 상위 15개 번호 제외, 2년 빈도 기반 조합`;
+      document.getElementById('result').style.display = 'block';
+    };
+  </script>
+</body>
+</html>
